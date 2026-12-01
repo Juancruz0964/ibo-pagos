@@ -1932,6 +1932,7 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
   const [modalidadPorLinea, setModalidadPorLinea] = useState({}); // 'total' | 'parcial'
   const [montoParcialPorLinea, setMontoParcialPorLinea] = useState({});
   const [montoExtraPorLinea, setMontoExtraPorLinea] = useState({}); // pago de más, queda a favor del próximo mes
+  const [saldoModoPorLinea, setSaldoModoPorLinea] = useState({}); // para líneas esSaldo: 'completo' | 'parcial' (permite pagar el saldo en varias partes)
 
   const keyOf = (sp) => `${sp.alumnoId}-${sp.periodoId}-${sp.anio}`;
 
@@ -1941,8 +1942,11 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
   };
   const setMetodo = (l, val) => setMetodoPorLinea({ ...metodoPorLinea, [keyOf(l)]: val });
 
+  const getSaldoModo = (l) => saldoModoPorLinea[keyOf(l)] || 'completo';
+  const setSaldoModo = (l, val) => setSaldoModoPorLinea({ ...saldoModoPorLinea, [keyOf(l)]: val });
+
   const getModalidad = (l) => {
-    if (l.esSaldo) return 'saldo';
+    if (l.esSaldo) return getSaldoModo(l) === 'parcial' ? 'parcial' : 'saldo';
     return modalidadPorLinea[keyOf(l)] || 'total';
   };
   const setModalidad = (l, val) => setModalidadPorLinea({ ...modalidadPorLinea, [keyOf(l)]: val });
@@ -1981,7 +1985,10 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
   // "total" se descuenta el saldo a favor disponible y se suma lo que el
   // alumno haya pagado de más, para dejarlo a favor del próximo mes)
   const getMontoCobrar = (l) => {
-    if (l.esSaldo) return l.montoSaldo || 0;
+    if (l.esSaldo) {
+      if (getSaldoModo(l) === 'parcial') return Number(montoParcialPorLinea[keyOf(l)]) || 0;
+      return l.montoSaldo || 0;
+    }
     const mod = getModalidad(l);
     if (mod === 'total') return Math.max(0, getPrecioTotal(l) - getCreditoAplicado(l) + getMontoExtra(l));
     // parcial
@@ -2068,7 +2075,12 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
 
   // Validar que las parciales tengan monto > 0 y < total
   const hayParcialesInvalidas = lineas.some(l => {
-    if (l.calc?.error || l.esSaldo) return false;
+    if (l.calc?.error) return false;
+    if (l.esSaldo) {
+      if (getSaldoModo(l) !== 'parcial') return false;
+      const m = getMontoCobrar(l);
+      return m <= 0 || m > (l.montoSaldo || 0);
+    }
     if (getModalidad(l) !== 'parcial') return false;
     const m = getMontoCobrar(l);
     return m <= 0 || m > getPrecioTotal(l);
@@ -2468,6 +2480,9 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
 
               // ===== Caso especial: COBRO DE SALDO =====
               if (l.esSaldo) {
+                const saldoModo = getSaldoModo(l);
+                const montoParcialSaldo = Number(montoParcialPorLinea[k]) || 0;
+                const saldoDespuesDeParcial = Math.max(0, (l.montoSaldo || 0) - montoParcialSaldo);
                 return (
                   <div key={k} className="border border-emerald-300 bg-emerald-50/40 rounded-xl p-4">
                     <div className="flex items-center justify-between mb-2">
@@ -2480,7 +2495,7 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
                       </div>
                       <div className="text-right">
                         <div className="text-xs text-cream-500">A cobrar</div>
-                        <div className="font-semibold text-emerald-700">{fmtMoney(l.montoSaldo)}</div>
+                        <div className="font-semibold text-emerald-700">{fmtMoney(saldoModo === 'parcial' ? montoParcialSaldo : l.montoSaldo)}</div>
                       </div>
                     </div>
                     {l.estadoCuota && (
@@ -2489,6 +2504,51 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
                         <span>Ya cobrado: {fmtMoney(l.estadoCuota.cobrado)}</span>
                       </div>
                     )}
+
+                    <div className="mt-3 pt-3 border-t border-emerald-200/60">
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => setSaldoModo(l, 'completo')}
+                          className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium border transition-colors ${
+                            saldoModo !== 'parcial' ? 'bg-brand-600 text-white border-brand-600' : 'border-cream-200 text-cream-600 hover:bg-cream-50'
+                          }`}
+                        >
+                          Pagar todo el saldo
+                        </button>
+                        <button
+                          onClick={() => setSaldoModo(l, 'parcial')}
+                          className={`flex-1 py-2 px-3 rounded-lg text-xs font-medium border transition-colors ${
+                            saldoModo === 'parcial' ? 'bg-amber-500 text-white border-amber-500' : 'border-cream-200 text-cream-600 hover:bg-cream-50'
+                          }`}
+                        >
+                          Pagar una parte
+                        </button>
+                      </div>
+
+                      {saldoModo === 'parcial' && (
+                        <div className="mt-3 bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2">
+                          <div>
+                            <label className="text-xs text-amber-800 font-medium">Monto que paga ahora</label>
+                            <input
+                              type="number"
+                              value={montoParcialPorLinea[k] || ''}
+                              placeholder={`Máx ${fmtMoney(l.montoSaldo)}`}
+                              onChange={e => setMontoParcial(l, e.target.value)}
+                              className="w-full mt-1 px-3 py-2 rounded-lg border bg-white border-amber-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-200"
+                            />
+                          </div>
+                          {montoParcialSaldo > 0 && (
+                            <div className="text-xs text-amber-900 flex justify-between pt-1 border-t border-amber-200">
+                              <span>Saldo restante quedará en:</span>
+                              <strong>{fmtMoney(saldoDespuesDeParcial)}</strong>
+                            </div>
+                          )}
+                          {montoParcialSaldo > (l.montoSaldo || 0) && (
+                            <div className="text-xs text-red-700">El monto no puede superar el saldo ({fmtMoney(l.montoSaldo)})</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               }
