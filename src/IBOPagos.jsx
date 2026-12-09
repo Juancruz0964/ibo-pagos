@@ -6356,6 +6356,22 @@ function ConfigTab({ data, update }) {
 // ============================================================
 // DEUDORES VIEW
 // ============================================================
+// Marcas de "ya avisé" de la vista de deudores: quedan guardadas en este
+// dispositivo (no viajan a la planilla de Google), para que sobrevivan a
+// cerrar y volver a abrir la página mientras se va llamando/avisando
+// familia por familia. La clave ya incluye período y año, así que al
+// cambiar de mes simplemente no hay marcas todavía (no hace falta "limpiar").
+const AVISOS_DEUDORES_KEY = 'ibo_avisos_deudores';
+const cargarAvisosDeudores = () => {
+  try {
+    const raw = localStorage.getItem(AVISOS_DEUDORES_KEY);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch { return new Set(); }
+};
+const guardarAvisosDeudores = (set) => {
+  try { localStorage.setItem(AVISOS_DEUDORES_KEY, JSON.stringify([...set])); } catch {}
+};
+
 function DeudoresView({ data, update }) {
   const mensualPeriodos = PERIODOS.filter(p => p.tipo === 'MENSUAL');
   const mesActual = new Date().getMonth() + 1;
@@ -6367,7 +6383,16 @@ function DeudoresView({ data, update }) {
   const [plantilla, setPlantilla] = useState(
     'Hola {nombre}, te queríamos recordar que se adeuda {mes} en {instituto}. Cualquier consulta no dudes en escribirnos!'
   );
-  const [enviados, setEnviados] = useState(new Set());
+  const [enviados, setEnviados] = useState(() => cargarAvisosDeudores());
+
+  const marcarAvisado = (key, val) => {
+    setEnviados(prev => {
+      const next = new Set(prev);
+      if (val) next.add(key); else next.delete(key);
+      guardarAvisosDeudores(next);
+      return next;
+    });
+  };
 
   const periodoObj = PERIODOS.find(p => p.id === periodo);
 
@@ -6393,6 +6418,8 @@ function DeudoresView({ data, update }) {
   }, [data, periodo, anio, cursoFiltro, cursosDisponibles]);
 
   const totalDeudores = deudoresPorCurso.reduce((s, { alumnos }) => s + alumnos.length, 0);
+  const totalAvisados = deudoresPorCurso.reduce((s, { alumnos }) =>
+    s + alumnos.filter(a => enviados.has(`${a.id}-${periodo}-${anio}`)).length, 0);
 
   const generarMensaje = (alumno) =>
     plantilla
@@ -6408,7 +6435,25 @@ function DeudoresView({ data, update }) {
     const phone = formatPhoneForWA(alumno.celular);
     if (!phone) { alert(`${alumno.nombre} no tiene celular cargado.`); return; }
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(generarMensaje(alumno))}`, '_blank');
-    setEnviados(prev => new Set([...prev, `${alumno.id}-${periodo}-${anio}`]));
+    marcarAvisado(`${alumno.id}-${periodo}-${anio}`, true);
+  };
+
+  const descargarDeudores = () => {
+    const filas = [['Curso', 'Apellido', 'Nombre', 'Celular', 'Avisado']];
+    deudoresPorCurso.forEach(({ curso, alumnos }) => {
+      alumnos.forEach(a => {
+        const avisado = enviados.has(`${a.id}-${periodo}-${anio}`);
+        filas.push([curso.nombre, a.apellido || '', a.nombre || '', a.celular || '', avisado ? 'Sí' : 'No']);
+      });
+    });
+    const csv = filas.map(fila => fila.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `deudores-${periodoObj?.id || periodo}-${anio}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -6422,32 +6467,41 @@ function DeudoresView({ data, update }) {
           <div className="flex items-center gap-2 flex-wrap">
             <select
               value={periodo}
-              onChange={e => { setPeriodo(e.target.value); setEnviados(new Set()); setCursoFiltro('todos'); }}
+              onChange={e => { setPeriodo(e.target.value); setCursoFiltro('todos'); }}
               className="px-3 py-2 rounded-lg border border-cream-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
             >
               {PERIODOS.map(p => <option key={p.id} value={p.id}>{p.full}</option>)}
             </select>
             <select
               value={anio}
-              onChange={e => { setAnio(Number(e.target.value)); setEnviados(new Set()); }}
+              onChange={e => setAnio(Number(e.target.value))}
               className="px-3 py-2 rounded-lg border border-cream-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
             >
               {[2024, 2025, 2026, 2027].map(y => <option key={y} value={y}>{y}</option>)}
             </select>
             <select
               value={cursoFiltro}
-              onChange={e => { setCursoFiltro(e.target.value); setEnviados(new Set()); }}
+              onChange={e => setCursoFiltro(e.target.value)}
               className="px-3 py-2 rounded-lg border border-cream-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-500/20 focus:border-brand-500"
             >
               <option value="todos">Todos los cursos</option>
               {cursosDisponibles.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
             </select>
+            {totalDeudores > 0 && (
+              <button
+                onClick={descargarDeudores}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cream-200 bg-white text-sm font-medium text-cream-700 hover:bg-cream-50 whitespace-nowrap"
+              >
+                <Download size={14} /> Descargar (Excel)
+              </button>
+            )}
           </div>
         </div>
 
         {totalDeudores > 0 && (
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-amber-800 text-sm font-medium">
-            {totalDeudores} alumno{totalDeudores !== 1 ? 's' : ''} sin pago en {periodoObj?.full}
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2 text-amber-800 text-sm font-medium flex items-center justify-between flex-wrap gap-2">
+            <span>{totalDeudores} alumno{totalDeudores !== 1 ? 's' : ''} sin pago en {periodoObj?.full}</span>
+            <span className="text-amber-700">{totalAvisados} de {totalDeudores} avisados</span>
           </div>
         )}
 
@@ -6488,6 +6542,13 @@ function DeudoresView({ data, update }) {
                 return (
                   <div key={a.id} className={`px-5 py-3 ${enviado ? 'bg-emerald-50/40' : 'hover:bg-cream-50'}`}>
                     <div className="flex items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={enviado}
+                        onChange={e => marcarAvisado(`${a.id}-${periodo}-${anio}`, e.target.checked)}
+                        title="Marcar como avisado manualmente (ej: avisó por teléfono o en persona)"
+                        className="w-4 h-4 rounded border-cream-300 text-brand-600 focus:ring-brand-500/30 shrink-0"
+                      />
                       <Avatar alumno={a} size="sm" />
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-medium text-cream-900">{fullName(a)}</div>
