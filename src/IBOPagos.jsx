@@ -1089,7 +1089,9 @@ function PagosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor }) {
         fechaPago: paymentDetails.fechaPago || today(),
         horaPago: paymentDetails.horaPago || horaActual(),
         montoCobrado: detalle?.monto || 0,
-        precioFijado: detalle?.precioFijado || detalle?.monto || 0,
+        // null = cobro de saldo/parcial: no guardar un precio nuevo acá, el
+        // precio real de la cuota lo tiene el primer pago (ver obtenerEstadoCuota)
+        precioFijado: detalle && detalle.precioFijado != null ? detalle.precioFijado : undefined,
         montoTotal: detalle?.monto || 0, // legacy compat
         metodo: detalle?.metodo || 'efectivo',
         montoEfectivo: detalle?.montoEfectivo || 0,
@@ -3679,7 +3681,9 @@ function AlumnoCuotasModal({ alumno, data, update, onClose, onEdit, guardarPagos
         fechaPago: paymentDetails.fechaPago || today(),
         horaPago: paymentDetails.horaPago || horaActual(),
         montoCobrado: detalle?.monto || 0,
-        precioFijado: detalle?.precioFijado || detalle?.monto || 0,
+        // null = cobro de saldo/parcial: no guardar un precio nuevo acá, el
+        // precio real de la cuota lo tiene el primer pago (ver obtenerEstadoCuota)
+        precioFijado: detalle && detalle.precioFijado != null ? detalle.precioFijado : undefined,
         montoTotal: detalle?.monto || 0,
         metodo: detalle?.metodo || 'efectivo',
         montoEfectivo: detalle?.montoEfectivo || 0,
@@ -5012,7 +5016,9 @@ function Inscripcion2027Tab({ data, update, guardarInscripcionNueva, borrarInscr
       fechaPago: paymentDetails.fechaPago || today(),
       horaPago: paymentDetails.horaPago || horaActual(),
       montoCobrado: detalle?.monto || 0,
-      precioFijado: detalle?.precioFijado || detalle?.monto || 0,
+      // null = cobro de saldo/parcial: no guardar un precio nuevo acá, el
+      // precio real de la cuota lo tiene el primer pago (ver obtenerEstadoCuota)
+      precioFijado: detalle && detalle.precioFijado != null ? detalle.precioFijado : undefined,
       montoTotal: detalle?.monto || 0,
       metodo: detalle?.metodo || 'efectivo',
       montoEfectivo: detalle?.montoEfectivo || 0,
