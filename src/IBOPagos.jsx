@@ -5933,6 +5933,7 @@ function CursoFormModal({ curso, data, onSave, onClose }) {
   const [nuevoHorario, setNuevoHorario] = useState('');
   const [mesesExcluidos, setMesesExcluidos] = useState(curso?.mesesExcluidos || []);
   const [cursoSiguienteId, setCursoSiguienteId] = useState(curso?.cursoSiguienteId || '');
+  const [examenOpcional, setExamenOpcional] = useState(curso?.examenOpcional || false);
 
   const toggleMes = (periodoId) => {
     setMesesExcluidos(prev =>
@@ -6021,6 +6022,22 @@ function CursoFormModal({ curso, data, onSave, onClose }) {
           </div>
 
           <div>
+            <label className="text-xs text-cream-500 font-medium uppercase tracking-wider">Examen</label>
+            <p className="text-xs text-cream-400 mt-0.5 mb-2">Activá esto si en este curso el examen es opcional (casi nadie rinde). Vas a poder cobrarlo igual al que quiera rendir, pero los que no lo paguen no van a figurar en "Ver deudores".</p>
+            <button
+              type="button"
+              onClick={() => setExamenOpcional(v => !v)}
+              className={`w-full py-2 px-3 rounded-lg border text-sm font-medium transition-colors text-left ${
+                examenOpcional
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                  : 'bg-white text-cream-700 border-cream-200 hover:border-emerald-300'
+              }`}
+            >
+              {examenOpcional ? '✓ Examen opcional (no cuenta como deuda)' : 'Examen obligatorio (cuenta como deuda normal)'}
+            </button>
+          </div>
+
+          <div>
             <label className="text-xs text-cream-500 font-medium uppercase tracking-wider">Curso siguiente</label>
             <p className="text-xs text-cream-400 mt-0.5 mb-2">Al inscribir un alumno de este curso para el año que viene, se va a sugerir este como destino (se puede cambiar igual en el momento).</p>
             <select
@@ -6038,7 +6055,7 @@ function CursoFormModal({ curso, data, onSave, onClose }) {
           <div className="flex gap-2 pt-4 border-t border-cream-200">
             <button onClick={onClose} className="flex-1 px-4 py-2.5 rounded-lg border border-cream-200 hover:bg-cream-50 font-medium text-sm">Cancelar</button>
             <button
-              onClick={() => onSave({ ...(curso || {}), nombre, horarios, mesesExcluidos, cursoSiguienteId: cursoSiguienteId || null })}
+              onClick={() => onSave({ ...(curso || {}), nombre, horarios, mesesExcluidos, cursoSiguienteId: cursoSiguienteId || null, examenOpcional })}
               disabled={!nombre.trim()}
               className="flex-1 px-4 py-2.5 rounded-lg bg-gradient-to-b from-brand-500 to-brand-600 hover:from-brand-600 hover:to-brand-700 shadow-md shadow-brand-600/25 text-white font-medium text-sm disabled:opacity-50"
             >
@@ -6405,6 +6422,7 @@ function DeudoresView({ data, update }) {
   const cursosDisponibles = useMemo(() =>
     data.cursos
       .filter(c => c.activo && !(c.mesesExcluidos || []).includes(periodo))
+      .filter(c => !(periodo === 'EXAM' && c.examenOpcional))
       .sort((a, b) => a.nombre.localeCompare(b.nombre)),
     [data.cursos, periodo]
   );
