@@ -131,6 +131,50 @@ function doPost(e) {
       });
     }
 
+    if (body.action === 'agregarComprobantePendiente') {
+      return conCandado(function() {
+        var data = loadData(ss) || {};
+        var yaExiste = (data.comprobantesPendientes || []).some(function(c) { return c.id === body.comprobante.id; });
+        if (!yaExiste) {
+          data.comprobantesPendientes = (data.comprobantesPendientes || []).concat([body.comprobante]);
+          saveData(ss, data, true);
+        }
+        return jsonResponse({ ok: true });
+      });
+    }
+
+    if (body.action === 'eliminarComprobantePendiente') {
+      return conCandado(function() {
+        var data = loadData(ss) || {};
+        data.comprobantesPendientes = (data.comprobantesPendientes || []).filter(function(c) { return c.id !== body.comprobanteId; });
+        saveData(ss, data, true);
+        return jsonResponse({ ok: true });
+      });
+    }
+
+    // No es una acción aditiva de datos: no lee ni escribe la planilla, solo
+    // manda un mail con el PDF adjunto. No necesita el candado porque no
+    // toca nada que otra pantalla pueda estar guardando al mismo tiempo.
+    if (body.action === 'enviarComprobantePorMail') {
+      var destinatario = (body.email || '').toString().trim();
+      if (!destinatario) return jsonResponse({ ok: false, error: 'Sin email' });
+      var adjunto = Utilities.newBlob(
+        Utilities.base64Decode(body.pdfBase64),
+        'application/pdf',
+        body.nombreArchivo || 'Comprobante.pdf'
+      );
+      MailApp.sendEmail({
+        to: destinatario,
+        subject: 'Comprobante de pago · IBO',
+        body: 'Hola! Te enviamos adjunto el comprobante del pago registrado' +
+              (body.alumnoNombre ? ' a nombre de ' + body.alumnoNombre : '') +
+              (body.montoTotal ? (' por $' + body.montoTotal) : '') + '.\n\n' +
+              'Ante cualquier consulta, respondé este mismo mail.\n\nIBO · Instituto de idiomas',
+        attachments: [adjunto]
+      });
+      return jsonResponse({ ok: true });
+    }
+
     return jsonResponse({ ok: false, error: 'Acción desconocida' });
   } catch (err) {
     return jsonResponse({ ok: false, error: err.toString() });
@@ -182,8 +226,8 @@ function loadData(ss) {
   return result;
 }
 
-var TODAS_LAS_CLAVES = ['cursos', 'configuracion', 'gruposFamiliares', 'promociones', 'alumnosParticulares', 'cajaConteos', 'inscripciones2027', 'pagos', 'alumnos', 'preciosCuotas'];
-var CLAVES_ADITIVAS_GAS = { pagos: true, cajaConteos: true, inscripciones2027: true };
+var TODAS_LAS_CLAVES = ['cursos', 'configuracion', 'gruposFamiliares', 'promociones', 'alumnosParticulares', 'cajaConteos', 'inscripciones2027', 'comprobantesPendientes', 'pagos', 'alumnos', 'preciosCuotas'];
+var CLAVES_ADITIVAS_GAS = { pagos: true, cajaConteos: true, inscripciones2027: true, comprobantesPendientes: true };
 
 function saveData(ss, data, permitirPagosYCaja) {
   var sheet = ss.getSheetByName(SHEET_NAME);
@@ -215,7 +259,7 @@ function saveData(ss, data, permitirPagosYCaja) {
   }
 
   var rows = [];
-  var simpleKeys = ['cursos', 'configuracion', 'gruposFamiliares', 'promociones', 'alumnosParticulares', 'cajaConteos', 'inscripciones2027'];
+  var simpleKeys = ['cursos', 'configuracion', 'gruposFamiliares', 'promociones', 'alumnosParticulares', 'cajaConteos', 'inscripciones2027', 'comprobantesPendientes'];
 
   simpleKeys.forEach(function(key) {
     if (completo[key] !== undefined) {

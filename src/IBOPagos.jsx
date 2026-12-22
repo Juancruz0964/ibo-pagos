@@ -3,8 +3,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search, Plus, X, Edit2, Trash2, Users, BookOpen, Settings, CreditCard,
   Check, MessageCircle, ChevronRight, Download, Upload, AlertCircle,
-  Calendar, DollarSign, UserPlus, History, Tag, Home, Ban, Calculator, Clock, Wallet
+  Calendar, DollarSign, UserPlus, History, Tag, Home, Ban, Calculator, Clock, Wallet, Mail, Send
 } from 'lucide-react';
+import { generarComprobantePDF, comprobantePDFBase64, descargarComprobantePDF } from './comprobante.js';
 
 // ============================================================
 // STORAGE LAYER
@@ -46,7 +47,7 @@ const omitir = (obj, claves) => {
   claves.forEach(k => delete copia[k]);
   return copia;
 };
-const CLAVES_ADITIVAS = ['pagos', 'cajaConteos', 'inscripciones2027'];
+const CLAVES_ADITIVAS = ['pagos', 'cajaConteos', 'inscripciones2027', 'comprobantesPendientes'];
 
 const storage = {
   async get(key) {
@@ -167,6 +168,40 @@ const storage = {
       { action: 'eliminarInscripcion2027', inscripcionId },
       (servidor) => !(servidor.inscripciones2027 || []).some(i => i.id === inscripcionId)
     );
+  },
+
+  async agregarComprobantePendiente(comprobante) {
+    if (!GAS_URL) return { ok: true };
+    return storage._postYVerificar(
+      { action: 'agregarComprobantePendiente', comprobante },
+      (servidor) => (servidor.comprobantesPendientes || []).some(c => c.id === comprobante.id)
+    );
+  },
+
+  async eliminarComprobantePendiente(comprobanteId) {
+    if (!GAS_URL) return { ok: true };
+    return storage._postYVerificar(
+      { action: 'eliminarComprobantePendiente', comprobanteId },
+      (servidor) => !(servidor.comprobantesPendientes || []).some(c => c.id === comprobanteId)
+    );
+  },
+
+  // Esto no es una acción aditiva de datos (no suma nada a una lista que
+  // haya que confirmar releyendo) -- es un comando de "mandá este mail
+  // ahora". Con mode:'no-cors' no se puede leer si Gmail lo aceptó o no:
+  // esto confirma que el pedido salió, no que el mail llegó de verdad.
+  async enviarComprobantePorMail(payload) {
+    if (!GAS_URL) return { ok: false, error: 'No configurado (modo local)' };
+    try {
+      await fetch(GAS_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        body: JSON.stringify({ action: 'enviarComprobantePorMail', ...payload }),
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
   }
 };
 
@@ -215,6 +250,7 @@ const initialState = {
   alumnosParticulares: [],
   cajaConteos: [],
   inscripciones2027: [],
+  comprobantesPendientes: [],
   configuracion: {
     nombreInstituto: 'IBO',
     recargoSegundaQuincenaPorcentaje: 5,
@@ -651,6 +687,24 @@ const calcularDeudaMensual = (alumno, anio, curso, data) => {
   return { total, detalle, mesesPendientes: detalle.filter(d => d.estado !== 'pagado').length };
 };
 
+// Arma un comprobante-pendiente por cada alumno que tenga mail cargado, a
+// partir de los pagos que se acaban de confirmar en una misma operación de
+// cobro (agrupa todas las cuotas pagadas juntas en un solo comprobante, para
+// mandar un solo mail en vez de uno por cada mes). No genera el PDF todavía
+// -- eso se hace recién al enviarlo o descartarlo desde Caja, con los datos
+// más actualizados en ese momento.
+const comprobantesPendientesDePagos = (newPagos, alumnosActualizados) => {
+  const porAlumno = {};
+  newPagos.forEach(p => { (porAlumno[p.alumnoId] = porAlumno[p.alumnoId] || []).push(p.id); });
+  return Object.keys(porAlumno)
+    .map(alumnoId => {
+      const alumno = alumnosActualizados.find(a => a.id === alumnoId);
+      if (!alumno || !alumno.email) return null;
+      return { id: uid(), alumnoId, pagoIds: porAlumno[alumnoId], creadoEn: today(), horaCreado: horaActual() };
+    })
+    .filter(Boolean);
+};
+
 // ============================================================
 // MAIN APP
 // ============================================================
@@ -850,6 +904,8 @@ export default function App() {
   const guardarConteoNuevo = (conteo) => operacionAditiva(() => storage.agregarConteoCaja(conteo));
   const guardarInscripcionNueva = (inscripcion) => operacionAditiva(() => storage.agregarInscripcion2027(inscripcion));
   const borrarInscripcionDelServidor = (inscripcionId) => operacionAditiva(() => storage.eliminarInscripcion2027(inscripcionId));
+  const guardarComprobantePendienteNuevo = (comprobante) => operacionAditiva(() => storage.agregarComprobantePendiente(comprobante));
+  const borrarComprobantePendienteDelServidor = (comprobanteId) => operacionAditiva(() => storage.eliminarComprobantePendiente(comprobanteId));
 
   // Al desmontar de verdad (no en cada cambio de "data"), cancelar cualquier
   // timer de guardado/reintento pendiente.
@@ -931,7 +987,7 @@ export default function App() {
         background: 'radial-gradient(ellipse at top, #fdf0f2 0%, #f7fbf7 35%, #f7fbf7 100%)'
       }}>
         <div className="max-w-5xl mx-auto px-4 py-8">
-          <Header tab={tab} setTab={setTab} nombreInstituto={data.configuracion.nombreInstituto} saveStatus={saveStatus} />
+          <Header tab={tab} setTab={setTab} nombreInstituto={data.configuracion.nombreInstituto} saveStatus={saveStatus} comprobantesPendientesCount={(data.comprobantesPendientes || []).length} />
           {importMessage && (
             <div className="mt-4 flex items-center gap-3 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 text-emerald-800 text-sm">
               <Check size={16} className="shrink-0 text-emerald-600" />
@@ -940,11 +996,11 @@ export default function App() {
             </div>
           )}
           <div className="mt-6">
-            {tab === 'pagos' && <PagosTab data={data} update={update} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} />}
-            {tab === 'alumnos' && <AlumnosTab data={data} update={update} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} />}
+            {tab === 'pagos' && <PagosTab data={data} update={update} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} guardarComprobantePendienteNuevo={guardarComprobantePendienteNuevo} />}
+            {tab === 'alumnos' && <AlumnosTab data={data} update={update} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} guardarComprobantePendienteNuevo={guardarComprobantePendienteNuevo} />}
             {tab === 'particulares' && <ParticularesTab data={data} update={update} />}
-            {tab === 'caja' && <CajaTab data={data} update={update} guardarConteoNuevo={guardarConteoNuevo} />}
-            {tab === 'inscripcion2027' && <Inscripcion2027Tab data={data} update={update} guardarInscripcionNueva={guardarInscripcionNueva} borrarInscripcionDelServidor={borrarInscripcionDelServidor} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} />}
+            {tab === 'caja' && <CajaTab data={data} update={update} guardarConteoNuevo={guardarConteoNuevo} borrarComprobantePendienteDelServidor={borrarComprobantePendienteDelServidor} />}
+            {tab === 'inscripcion2027' && <Inscripcion2027Tab data={data} update={update} guardarInscripcionNueva={guardarInscripcionNueva} borrarInscripcionDelServidor={borrarInscripcionDelServidor} guardarPagosNuevos={guardarPagosNuevos} borrarPagoDelServidor={borrarPagoDelServidor} guardarComprobantePendienteNuevo={guardarComprobantePendienteNuevo} />}
             {tab === 'cursos' && <CursosTab data={data} update={update} />}
             {tab === 'config' && <ConfigTab data={data} update={update} />}
           </div>
@@ -970,12 +1026,12 @@ function SaveIndicator({ status }) {
   return <span className={`text-xs font-medium ${cls}`}>{text}</span>;
 }
 
-function Header({ tab, setTab, nombreInstituto, saveStatus }) {
+function Header({ tab, setTab, nombreInstituto, saveStatus, comprobantesPendientesCount }) {
   const tabs = [
     { id: 'pagos', label: 'Pagos', icon: CreditCard },
     { id: 'alumnos', label: 'Alumnos', icon: Users },
     { id: 'particulares', label: 'Particulares', icon: Clock },
-    { id: 'caja', label: 'Caja', icon: Wallet },
+    { id: 'caja', label: 'Caja', icon: Wallet, badge: comprobantesPendientesCount || 0 },
     { id: 'inscripcion2027', label: 'Inscripción 2027', icon: UserPlus },
     { id: 'cursos', label: 'Cursos', icon: BookOpen },
     { id: 'config', label: 'Configuración', icon: Settings }
@@ -1011,6 +1067,11 @@ function Header({ tab, setTab, nombreInstituto, saveStatus }) {
             >
               <Icon size={16} strokeWidth={active ? 2.25 : 1.75} />
               {t.label}
+              {!!t.badge && (
+                <span className="text-[10px] font-semibold text-white bg-amber-500 rounded-full min-w-[16px] h-4 px-1 flex items-center justify-center leading-none">
+                  {t.badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1022,7 +1083,7 @@ function Header({ tab, setTab, nombreInstituto, saveStatus }) {
 // ============================================================
 // PAGOS TAB
 // ============================================================
-function PagosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor }) {
+function PagosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor, guardarComprobantePendienteNuevo }) {
   const [query, setQuery] = useState('');
   const [selectedAlumnoId, setSelectedAlumnoId] = useState(null);
   const [selectedPeriodos, setSelectedPeriodos] = useState([]); // {alumnoId, periodoId, anio}
@@ -1110,11 +1171,21 @@ function PagosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor }) {
     const alumnosActualizados = Object.keys(deltaSaldoPorAlumno).length === 0
       ? data.alumnos
       : data.alumnos.map(a => deltaSaldoPorAlumno[a.id] ? { ...a, saldoAFavor: Math.max(0, (a.saldoAFavor || 0) + deltaSaldoPorAlumno[a.id]) } : a);
-    update({ pagos: [...data.pagos, ...newPagos], alumnos: alumnosActualizados });
+    // Si algún alumno cobrado tiene mail cargado, se encola un comprobante
+    // para mandar después desde Caja (no se manda nada en el momento: así,
+    // si te das cuenta que cobraste algo mal, lo sacás de esa lista antes
+    // de que salga ningún mail).
+    const nuevosComprobantes = comprobantesPendientesDePagos(newPagos, alumnosActualizados);
+    update({
+      pagos: [...data.pagos, ...newPagos],
+      alumnos: alumnosActualizados,
+      comprobantesPendientes: [...(data.comprobantesPendientes || []), ...nuevosComprobantes]
+    });
     // Los pagos en sí viajan aparte (ver storage.agregarPagos): así, si dos
     // pantallas cobran casi al mismo tiempo, ninguna le borra el pago a la
     // otra -- el servidor las va sumando una por una.
     guardarPagosNuevos(newPagos);
+    nuevosComprobantes.forEach(c => guardarComprobantePendienteNuevo(c));
   };
 
   const saveAlumnoFromPagos = (alumno) => {
@@ -2806,7 +2877,7 @@ function PaymentModal({ data, update, selectedPeriodos, onClose, onConfirm }) {
 // ============================================================
 // ALUMNOS TAB
 // ============================================================
-function AlumnosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor }) {
+function AlumnosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor, guardarComprobantePendienteNuevo }) {
   const [subTab, setSubTab] = useState('lista'); // 'lista' | 'grupos' | 'inactivos'
   const [editing, setEditing] = useState(null);
   const [completando, setCompletando] = useState(null);
@@ -3062,6 +3133,7 @@ function AlumnosTab({ data, update, guardarPagosNuevos, borrarPagoDelServidor })
               update={update}
               guardarPagosNuevos={guardarPagosNuevos}
               borrarPagoDelServidor={borrarPagoDelServidor}
+              guardarComprobantePendienteNuevo={guardarComprobantePendienteNuevo}
               onClose={() => setViendoCuotasId(null)}
               onEdit={() => { setEditing(viendoCuotas); setViendoCuotasId(null); }}
             />
@@ -3415,7 +3487,7 @@ function GruposFamiliaresView({ data, update }) {
 // ============================================================
 function AlumnoForm({ alumno, data, update, onSave, onClose }) {
   const [form, setForm] = useState(alumno || {
-    nombre: '', apellido: '', dni: '', fechaNacimiento: '', celular: '', celularAlternativo: '', contactoNombre: '',
+    nombre: '', apellido: '', dni: '', fechaNacimiento: '', celular: '', celularAlternativo: '', contactoNombre: '', email: '',
     cursoId: data.cursos[0]?.id || '', horarioCurso: '', grupoFamiliarId: null, activo: true, observaciones: ''
   });
 
@@ -3482,6 +3554,7 @@ function AlumnoForm({ alumno, data, update, onSave, onClose }) {
             <Field label="Celular principal" value={form.celular} onChange={v => set('celular', v)} hint="Sin 0 ni 15. Ej: 1145678901" />
             <Field label="Nombre padre/madre/tutor" value={form.contactoNombre} onChange={v => set('contactoNombre', v)} hint="A quién corresponde el celular principal" />
             <Field label="Celular alternativo" value={form.celularAlternativo} onChange={v => set('celularAlternativo', v)} />
+            <Field label="Email (opcional)" type="email" value={form.email} onChange={v => set('email', v)} hint="Para mandar el comprobante de pago" />
             <Field label="Fecha de alta" type="date" value={form.fechaAlta} onChange={v => set('fechaAlta', v)} hint="Las cuotas anteriores no figuran como adeudadas" />
           </div>
 
@@ -3614,7 +3687,7 @@ function AlumnoForm({ alumno, data, update, onSave, onClose }) {
 // Panel de cuotas de un alumno, accesible desde la solapa Alumnos: permite
 // ver el estado de cada cuota (con fecha y método de pago al ver el detalle)
 // y cobrar directamente, reutilizando los mismos componentes de Pagos.
-function AlumnoCuotasModal({ alumno, data, update, onClose, onEdit, guardarPagosNuevos, borrarPagoDelServidor, anioInicial }) {
+function AlumnoCuotasModal({ alumno, data, update, onClose, onEdit, guardarPagosNuevos, borrarPagoDelServidor, guardarComprobantePendienteNuevo, anioInicial }) {
   const cursoActual = data.cursos.find(c => c.id === alumno.cursoId);
   const [anio, setAnio] = useState(anioInicial || new Date().getFullYear());
   // En el año de Inscripción 2027, si el alumno ya está inscripto, la
@@ -3699,8 +3772,14 @@ function AlumnoCuotasModal({ alumno, data, update, onClose, onEdit, guardarPagos
     const alumnosActualizados = Object.keys(deltaSaldoPorAlumno).length === 0
       ? data.alumnos
       : data.alumnos.map(a => deltaSaldoPorAlumno[a.id] ? { ...a, saldoAFavor: Math.max(0, (a.saldoAFavor || 0) + deltaSaldoPorAlumno[a.id]) } : a);
-    update({ pagos: [...data.pagos, ...newPagos], alumnos: alumnosActualizados });
+    const nuevosComprobantes = comprobantesPendientesDePagos(newPagos, alumnosActualizados);
+    update({
+      pagos: [...data.pagos, ...newPagos],
+      alumnos: alumnosActualizados,
+      comprobantesPendientes: [...(data.comprobantesPendientes || []), ...nuevosComprobantes]
+    });
     guardarPagosNuevos(newPagos);
+    nuevosComprobantes.forEach(c => guardarComprobantePendienteNuevo(c));
   };
 
   const closePaymentModal = () => {
@@ -4727,7 +4806,7 @@ function ParticularForm({ particular, profesoresExistentes, onSave, onClose }) {
 // ============================================================
 // CAJA TAB
 // ============================================================
-function CajaTab({ data, update, guardarConteoNuevo }) {
+function CajaTab({ data, update, guardarConteoNuevo, borrarComprobantePendienteDelServidor }) {
   const [fechaSel, setFechaSel] = useState(today());
   const [cargandoConteo, setCargandoConteo] = useState(false);
   const [montoConteo, setMontoConteo] = useState('');
@@ -4834,6 +4913,8 @@ function CajaTab({ data, update, guardarConteoNuevo }) {
         </div>
       </div>
 
+      <ComprobantesPendientesPanel data={data} update={update} borrarComprobantePendienteDelServidor={borrarComprobantePendienteDelServidor} />
+
       <div className="bg-white border border-cream-200 rounded-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-cream-200">
           <span className="text-sm font-semibold text-navy-600">Cobrado en efectivo {esHoy ? 'hoy' : 'ese día'}</span>
@@ -4862,10 +4943,134 @@ function CajaTab({ data, update, guardarConteoNuevo }) {
   );
 }
 
+// Arma, para un comprobante-pendiente en la cola, los datos que necesita el
+// PDF (alumno, curso, una línea por cada cuota incluida con su período y si
+// quedó parcial). Se arma recién acá -- con los datos más actualizados del
+// momento -- en vez de guardar el PDF ya armado desde que se cobró.
+const datosComprobante = (comprobante, data) => {
+  const alumno = data.alumnos.find(a => a.id === comprobante.alumnoId);
+  if (!alumno) return null;
+  const curso = data.cursos.find(c => c.id === alumno.cursoId);
+  const pagos = data.pagos.filter(p => comprobante.pagoIds.includes(p.id));
+  if (pagos.length === 0) return null;
+  const lineas = pagos.map(p => {
+    const periodo = PERIODOS.find(per => per.id === p.periodoId);
+    const estado = obtenerEstadoCuota(data.pagos, alumno.id, p.periodoId, p.anio);
+    const label = periodo?.id === 'INSC' ? `Matrícula ${p.anio}`
+      : periodo?.id === 'EXAM' ? `Examen ${p.anio}`
+      : `${periodo?.full || periodo?.label || p.periodoId} ${p.anio}`;
+    return { label, metodo: p.metodo, monto: p.montoCobrado || 0, parcial: estado.estado === 'parcial', saldo: estado.saldo };
+  });
+  const fecha = pagos.map(p => p.fechaPago).sort().slice(-1)[0];
+  const total = lineas.reduce((s, l) => s + l.monto, 0);
+  return { alumno, curso, lineas, fecha, total };
+};
+
+// Cola de comprobantes de pago esperando para mandarse por mail, visible en
+// Caja. Cada cobro a un alumno con mail cargado llega acá solo (ver
+// comprobantesPendientesDePagos) -- nada se manda en el momento, así que si
+// alguien se da cuenta que cobró algo mal todavía puede sacarlo de acá antes
+// de que salga ningún mail.
+function ComprobantesPendientesPanel({ data, update, borrarComprobantePendienteDelServidor }) {
+  const [estadoPorId, setEstadoPorId] = useState({}); // id -> 'enviando' | 'error'
+  const pendientes = data.comprobantesPendientes || [];
+
+  if (pendientes.length === 0) return null;
+
+  const quitarDeCola = (id) => {
+    update({ comprobantesPendientes: (data.comprobantesPendientes || []).filter(c => c.id !== id) });
+    borrarComprobantePendienteDelServidor(id);
+    setEstadoPorId(s => { const copia = { ...s }; delete copia[id]; return copia; });
+  };
+
+  const descargar = (comprobante, info) => {
+    const doc = generarComprobantePDF({
+      alumno: info.alumno, curso: info.curso,
+      lineas: info.lineas, fecha: info.fecha, nroComprobante: comprobante.id.slice(-6).toUpperCase()
+    });
+    descargarComprobantePDF(doc, `Comprobante_${info.alumno.apellido}_${info.fecha}.pdf`);
+  };
+
+  const enviar = async (comprobante, info) => {
+    setEstadoPorId(s => ({ ...s, [comprobante.id]: 'enviando' }));
+    const doc = generarComprobantePDF({
+      alumno: info.alumno, curso: info.curso,
+      lineas: info.lineas, fecha: info.fecha, nroComprobante: comprobante.id.slice(-6).toUpperCase()
+    });
+    const pdfBase64 = comprobantePDFBase64(doc);
+    const resultado = await storage.enviarComprobantePorMail({
+      email: info.alumno.email,
+      nombreArchivo: `Comprobante_${info.alumno.apellido}_${info.fecha}.pdf`,
+      alumnoNombre: fullName(info.alumno),
+      montoTotal: info.total,
+      pdfBase64
+    });
+    if (resultado.ok) {
+      quitarDeCola(comprobante.id);
+    } else {
+      setEstadoPorId(s => ({ ...s, [comprobante.id]: 'error' }));
+    }
+  };
+
+  return (
+    <div className="bg-white border border-cream-200 rounded-2xl overflow-hidden">
+      <div className="flex items-center justify-between px-5 py-4 border-b border-cream-200">
+        <span className="text-sm font-semibold text-navy-600">Comprobantes pendientes de enviar</span>
+        <span className="text-xs font-semibold text-white bg-amber-500 rounded-full px-2 py-0.5">{pendientes.length}</span>
+      </div>
+      {pendientes.map(comprobante => {
+        const info = datosComprobante(comprobante, data);
+        if (!info) return null;
+        const estado = estadoPorId[comprobante.id];
+        return (
+          <div key={comprobante.id} className="flex items-center gap-4 px-5 py-3.5 border-b border-cream-100 last:border-b-0 flex-wrap">
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-semibold text-navy-600 truncate">{fullName(info.alumno)}</div>
+              <div className="text-xs text-cream-500 truncate">
+                {info.lineas.map(l => l.label).join(' · ')} — {info.alumno.email}
+              </div>
+              {estado === 'error' && (
+                <div className="text-xs text-brand-600 mt-0.5">No se pudo mandar el mail. Probá de nuevo.</div>
+              )}
+            </div>
+            <span className="text-sm font-semibold text-navy-600">{fmtMoney(info.total)}</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => descargar(comprobante, info)}
+                title="Descargar PDF para revisar"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-cream-500 hover:bg-cream-100"
+              >
+                <Download size={15} />
+              </button>
+              <button
+                onClick={() => enviar(comprobante, info)}
+                disabled={estado === 'enviando'}
+                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 bg-gradient-to-b from-brand-500 to-brand-600 hover:from-brand-600 hover:to-brand-700 shadow-sm text-white rounded-lg disabled:opacity-60"
+              >
+                <Send size={13} /> {estado === 'enviando' ? 'Enviando…' : 'Enviar'}
+              </button>
+              <button
+                onClick={() => quitarDeCola(comprobante.id)}
+                title="Sacar de la lista sin enviar"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-cream-400 hover:bg-cream-100 hover:text-brand-600"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        );
+      })}
+      <div className="px-5 py-2.5 text-xs text-cream-500 italic bg-cream-50">
+        Se encolan solos al cobrar a un alumno con mail cargado. Si cobraste algo mal, sacalo de acá antes de enviarlo.
+      </div>
+    </div>
+  );
+}
+
 // ============================================================
 // INSCRIPCIÓN 2027 TAB
 // ============================================================
-function Inscripcion2027Tab({ data, update, guardarInscripcionNueva, borrarInscripcionDelServidor, guardarPagosNuevos, borrarPagoDelServidor }) {
+function Inscripcion2027Tab({ data, update, guardarInscripcionNueva, borrarInscripcionDelServidor, guardarPagosNuevos, borrarPagoDelServidor, guardarComprobantePendienteNuevo }) {
   const [subTab, setSubTab] = useState('nueva'); // 'nueva' | 'listado'
   const [query, setQuery] = useState('');
   const [alumnoSeleccionadoId, setAlumnoSeleccionadoId] = useState(null);
@@ -5028,8 +5233,14 @@ function Inscripcion2027Tab({ data, update, guardarInscripcionNueva, borrarInscr
     const alumnosActualizados = delta !== 0
       ? data.alumnos.map(a => a.id === alumno.id ? { ...a, saldoAFavor: Math.max(0, (a.saldoAFavor || 0) + delta) } : a)
       : data.alumnos;
-    update({ pagos: [...data.pagos, nuevoPago], alumnos: alumnosActualizados });
+    const nuevosComprobantes = comprobantesPendientesDePagos([nuevoPago], alumnosActualizados);
+    update({
+      pagos: [...data.pagos, nuevoPago],
+      alumnos: alumnosActualizados,
+      comprobantesPendientes: [...(data.comprobantesPendientes || []), ...nuevosComprobantes]
+    });
     guardarPagosNuevos([nuevoPago]);
+    nuevosComprobantes.forEach(c => guardarComprobantePendienteNuevo(c));
   };
 
   return (
@@ -5232,6 +5443,7 @@ function Inscripcion2027Tab({ data, update, guardarInscripcionNueva, borrarInscr
           update={update}
           guardarPagosNuevos={guardarPagosNuevos}
           borrarPagoDelServidor={borrarPagoDelServidor}
+          guardarComprobantePendienteNuevo={guardarComprobantePendienteNuevo}
           anioInicial={ANIO_INSCRIPCION_NUEVA}
           onClose={() => setViendoCuotasAlumno(null)}
         />
