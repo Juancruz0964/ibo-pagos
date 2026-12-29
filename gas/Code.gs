@@ -165,6 +165,7 @@ function doPost(e) {
       );
       MailApp.sendEmail({
         to: destinatario,
+        name: 'IBO · Instituto de idiomas',
         subject: 'Comprobante de pago · IBO',
         body: 'Hola! Te enviamos adjunto el comprobante del pago registrado' +
               (body.alumnoNombre ? ' a nombre de ' + body.alumnoNombre : '') +
